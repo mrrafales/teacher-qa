@@ -1,43 +1,16 @@
 # Teacher Dashboard
 
-This is the **TEACHER-ONLY** version of the Q&A app.
+Create questions, show them on the board with a QR code and timer, and read student responses. Everything is saved in the Google Sheet.
 
-## What Teachers Can Do:
-- Create new questions with custom codes
-- Auto-generate random codes
-- View all created questions
-- See how many students have responded
-- Click "View Responses" to see individual student answers
-- Delete questions when no longer needed
-- Copy codes to share with students
+## Setup
+1. Set up the script first (see `AppsScript/README.md`).
+2. Paste the web app URL as `API_URL` near the top of `src/App.jsx`.
+3. Put the contents of this folder at the top level of its GitHub repository.
+4. In Vercel, import the repository with the **Vite** preset and deploy.
 
-## Deployment Instructions
-
-### Quick Deploy to Vercel:
-1. Go to **https://vercel.com** and log in
-2. Click **"Add New..."** → **"Project"**
-3. Upload this `teacher-app` folder to a new GitHub repository called `teacher-qa`
-4. Import the repository in Vercel
-5. Select **Vite** as the framework preset
-6. Click **"Deploy"**
-7. Your teacher app will be live at: `teacher-qa.vercel.app` (or similar)
-
-### Important Security Note:
-⚠️ **Keep this URL private!** Only share the teacher URL with yourself and other teachers. Students should ONLY have the student app URL.
-
----
-
-## How to Use:
-1. Create questions using "New Question" button
-2. Copy the code and share it with students (via student app URL + code)
-3. Students will submit answers through their separate app
-4. View responses by clicking "View Responses" on any question
-
----
-
-## Important Notes:
-- This app is separate from the student dashboard
-- Students cannot access this URL (you control who knows it)
-- Responses are currently stored in memory (will reset on page refresh)
-- For permanent storage, you'll need to add a database connection
-- The two apps (student and teacher) will need to be connected via a shared database in the future
+## Good to know
+- Sign in with the `TEACHER_PASSWORD` set in the script. **Never put the password in this code**, because anyone who opens the site can read the code.
+- You stay signed in until you close the browser tab or sign out.
+- The timer at the top is the default. Typing minutes on a question changes only that question.
+- Deleting a question also deletes its responses.
+- `public/qr-code.png` points to https://student.mrrafales.com/. If that address changes, replace the image and update `STUDENT_APP_URL` in `src/App.jsx`.

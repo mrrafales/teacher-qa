@@ -1,19 +1,38 @@
-import React, { useState, useEffect } from 'react';
-import { Plus, Trash2, Copy, CheckCircle, Loader, RefreshCw, Monitor, X, Play, Pause, RotateCcw, Clock, PlusCircle } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Plus, Trash2, Copy, CheckCircle, Loader, RefreshCw, Monitor, X, Play, Pause, RotateCcw, Clock, PlusCircle, LogOut } from 'lucide-react';
 
 // ============================================
 // IMPORTANT: ADD YOUR GOOGLE APPS SCRIPT URL HERE
+// (Never put the teacher password in this file.)
 // ============================================
-const API_URL = "https://script.google.com/macros/s/AKfycbzKo6XA6EnL3DLxSh0BslQkTVH9kn8B8gP5Sqb2eC_JP0Yy4HfmiqWiEKVDZd2R9eNJ/exec";
+const API_URL = "https://script.google.com/macros/s/AKfycbwAp5u6FZJYjblk9qso0l7IVrLpCDe7SZS-EEjni39jvA7uvBnyKc6vxARpQi2PTxE1/exec";
 // Example: "https://script.google.com/macros/s/AKfycby.../exec"
 
 // ============================================
-// IMPORTANT: ADD YOUR STUDENT APP URL HERE
+// STUDENT APP URL
+// If you change this, also replace public/qr-code.png
 // ============================================
 const STUDENT_APP_URL = "https://student.mrrafales.com/";
-// Example: "https://student.mrrafales.com" or "https://student-qa.vercel.app"
+
+// The password is kept only until this browser tab is closed.
+const PASSWORD_KEY = 'teacherPassword';
+
+const CONNECTION_ERROR = 'Could not reach the server. Please check your internet connection and try again.';
+
+const callApi = async (action, password, data) => {
+  const response = await fetch(API_URL, {
+    method: 'POST',
+    body: JSON.stringify({ ...data, action, password })
+  });
+  return response.json();
+};
 
 export default function TeacherDashboard() {
+  // Sign-in state
+  const [password, setPassword] = useState(() => sessionStorage.getItem(PASSWORD_KEY) || '');
+  const [passwordInput, setPasswordInput] = useState('');
+  const [signInError, setSignInError] = useState('');
+
   const [questions, setQuestions] = useState([]);
   const [showForm, setShowForm] = useState(false);
   const [newCode, setNewCode] = useState('');
@@ -22,18 +41,23 @@ export default function TeacherDashboard() {
   const [copiedCode, setCopiedCode] = useState('');
   const [selectedQuestion, setSelectedQuestion] = useState(null);
   const [responses, setResponses] = useState([]);
+  const [responsesError, setResponsesError] = useState('');
   const [loading, setLoading] = useState(false);
   const [loadingResponses, setLoadingResponses] = useState(false);
   const [displayMode, setDisplayMode] = useState(null); // For board display
-  
+  const latestResponsesRequest = useRef(0);
+
   // Timer state
-  const [timerMinutes, setTimerMinutes] = useState(2); // Default 2 minutes
+  const [timerMinutes, setTimerMinutes] = useState(2); // Default for every question
+  const [customMinutes, setCustomMinutes] = useState({}); // Per-question overrides, by code
   const [timeRemaining, setTimeRemaining] = useState(null); // Seconds remaining
   const [timerRunning, setTimerRunning] = useState(false);
 
-  // Load questions when component mounts
+  // Load questions on mount if already signed in
   useEffect(() => {
-    loadQuestions();
+    if (password) {
+      loadQuestions();
+    }
   }, []);
 
   // Timer countdown effect
@@ -53,49 +77,98 @@ export default function TeacherDashboard() {
     }
   }, [timerRunning, timeRemaining]);
 
+  const signOut = (message = '') => {
+    sessionStorage.removeItem(PASSWORD_KEY);
+    latestResponsesRequest.current += 1; // Ignore any reply still on its way
+    setPassword('');
+    setPasswordInput('');
+    setSignInError(message);
+    setQuestions([]);
+    setResponses([]);
+    setSelectedQuestion(null);
+    setShowForm(false);
+    setError('');
+  };
+
+  // Returns true if the server rejected the saved password
+  const handleRejectedPassword = (data) => {
+    if (data.code !== 'unauthorized') return false;
+    signOut('Please sign in again.');
+    return true;
+  };
+
+  const handleSignIn = async (e) => {
+    e.preventDefault();
+    if (!passwordInput) {
+      setSignInError('Please enter the teacher password.');
+      return;
+    }
+
+    setLoading(true);
+    setSignInError('');
+    try {
+      const data = await callApi('getQuestions', passwordInput);
+
+      if (data.success) {
+        sessionStorage.setItem(PASSWORD_KEY, passwordInput);
+        setPassword(passwordInput);
+        setPasswordInput('');
+        setQuestions(data.questions);
+      } else {
+        setSignInError(data.error || 'Could not sign in. Please try again.');
+      }
+    } catch (err) {
+      console.error('Error signing in:', err);
+      setSignInError(CONNECTION_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const loadQuestions = async () => {
     setLoading(true);
+    setError('');
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        body: JSON.stringify({ action: 'getQuestions' })
-      });
-      
-      const data = await response.json();
+      const data = await callApi('getQuestions', password);
       
       if (data.success) {
         setQuestions(data.questions);
-      } else {
-        setError('Failed to load questions');
+      } else if (!handleRejectedPassword(data)) {
+        setError(data.error || 'Failed to load questions');
       }
     } catch (err) {
       console.error('Error loading questions:', err);
-      setError('Failed to load questions. Please check your internet connection.');
+      setError(CONNECTION_ERROR);
     } finally {
       setLoading(false);
     }
   };
 
   const loadResponses = async (code) => {
+    // Only the newest request may update the screen, so a slow reply for one
+    // question can't appear under another.
+    const requestId = ++latestResponsesRequest.current;
+    const isCurrent = () => requestId === latestResponsesRequest.current;
+
     setLoadingResponses(true);
+    setResponsesError('');
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'getResponses',
-          code: code
-        })
-      });
-      
-      const data = await response.json();
+      const data = await callApi('getResponses', password, { code });
+      if (!isCurrent()) return;
       
       if (data.success) {
         setResponses(data.responses);
+        setQuestions(prev => prev.map(q =>
+          q.id === code ? { ...q, responseCount: data.responses.length } : q
+        ));
+      } else if (!handleRejectedPassword(data)) {
+        setResponsesError(data.error || 'Failed to load responses');
       }
     } catch (err) {
       console.error('Error loading responses:', err);
+      if (isCurrent()) setResponsesError(CONNECTION_ERROR);
     } finally {
-      setLoadingResponses(false);
+      if (isCurrent()) setLoadingResponses(false);
     }
   };
 
@@ -133,28 +206,22 @@ export default function TeacherDashboard() {
     setError('');
 
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'createQuestion',
-          code: upperCode,
-          question: newQuestion.trim()
-        })
+      const data = await callApi('createQuestion', password, {
+        code: upperCode,
+        question: newQuestion.trim()
       });
 
-      const data = await response.json();
-
       if (data.success) {
-        setQuestions([...questions, data.question]);
+        setQuestions(prev => [...prev, data.question]);
         setNewCode('');
         setNewQuestion('');
         setShowForm(false);
-      } else {
+      } else if (!handleRejectedPassword(data)) {
         setError(data.error || 'Failed to create question');
       }
     } catch (err) {
       console.error('Error creating question:', err);
-      setError('Failed to create question. Please try again.');
+      setError(CONNECTION_ERROR);
     } finally {
       setLoading(false);
     }
@@ -166,49 +233,79 @@ export default function TeacherDashboard() {
     }
 
     setLoading(true);
+    setError('');
     try {
-      const response = await fetch(API_URL, {
-        method: 'POST',
-        body: JSON.stringify({
-          action: 'deleteQuestion',
-          code: codeToDelete
-        })
-      });
-
-      const data = await response.json();
+      const data = await callApi('deleteQuestion', password, { code: codeToDelete });
 
       if (data.success) {
-        setQuestions(questions.filter(q => q.id !== codeToDelete));
-      } else {
-        setError('Failed to delete question');
+        setQuestions(prev => prev.filter(q => q.id !== codeToDelete));
+      } else if (!handleRejectedPassword(data)) {
+        setError(data.error || 'Failed to delete question');
       }
     } catch (err) {
       console.error('Error deleting question:', err);
-      setError('Failed to delete question. Please try again.');
+      setError(CONNECTION_ERROR);
     } finally {
       setLoading(false);
     }
   };
 
-  const handleCopyCode = (code) => {
-    navigator.clipboard.writeText(code);
-    setCopiedCode(code);
-    setTimeout(() => setCopiedCode(''), 2000);
+  const handleCopyCode = async (code) => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopiedCode(code);
+      setTimeout(() => setCopiedCode(''), 2000);
+    } catch (err) {
+      console.error('Error copying code:', err);
+      setError(`Could not copy automatically. The code is ${code}.`);
+    }
   };
 
-  const handleViewResponses = async (question) => {
+  const handleViewResponses = (question) => {
     setSelectedQuestion(question);
-    await loadResponses(question.id);
+    setResponses([]);
+    loadResponses(question.id);
   };
 
   const handleBackToQuestions = () => {
+    latestResponsesRequest.current += 1; // Ignore any reply still on its way
+    setLoadingResponses(false);
     setSelectedQuestion(null);
     setResponses([]);
+    setResponsesError('');
+  };
+
+  // A question's own timer if one was typed in, otherwise the default
+  const getMinutes = (code) => {
+    const minutes = parseInt(customMinutes[code], 10);
+    return minutes ? Math.max(1, Math.min(60, minutes)) : timerMinutes;
+  };
+
+  const setQuestionMinutes = (code, value) => {
+    setCustomMinutes(prev => ({ ...prev, [code]: value }));
+  };
+
+  const clearQuestionMinutes = (code) => {
+    setCustomMinutes(prev => {
+      const next = { ...prev };
+      delete next[code];
+      return next;
+    });
+  };
+
+  // Tidy up when leaving the box: blank goes back to the default
+  const handleMinutesBlur = (code) => {
+    if (customMinutes[code] === undefined) return;
+    if (parseInt(customMinutes[code], 10)) {
+      setQuestionMinutes(code, String(getMinutes(code)));
+    } else {
+      clearQuestionMinutes(code);
+    }
   };
 
   const handleDisplayOnBoard = (question) => {
     setDisplayMode(question);
-    setTimeRemaining(timerMinutes * 60); // Convert minutes to seconds
+    setTimeRemaining(getMinutes(question.id) * 60); // Convert minutes to seconds
     setTimerRunning(false); // Don't start automatically
   };
 
@@ -229,7 +326,7 @@ export default function TeacherDashboard() {
   };
 
   const handleResetTimer = () => {
-    setTimeRemaining(timerMinutes * 60);
+    setTimeRemaining(getMinutes(displayMode.id) * 60);
     setTimerRunning(false);
   };
 
@@ -385,9 +482,46 @@ export default function TeacherDashboard() {
             )}
           </ul>
           <p className="text-sm text-gray-600">
-            Update these variables in <code className="bg-gray-100 px-2 py-1 rounded">src/App.jsx</code> (lines 6-13)
+            Update these variables in <code className="bg-gray-100 px-2 py-1 rounded">src/App.jsx</code>
           </p>
         </div>
+      </div>
+    );
+  }
+
+  // Sign-in screen
+  if (!password) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4 flex items-center justify-center">
+        <form onSubmit={handleSignIn} className="w-full max-w-md bg-white rounded-lg shadow-lg p-8 space-y-4">
+          <h1 className="text-3xl font-bold text-center text-purple-600">Teacher Dashboard</h1>
+          <div>
+            <label htmlFor="password" className="block text-sm font-medium text-gray-700 mb-2">
+              Teacher password
+            </label>
+            <input
+              id="password"
+              type="password"
+              autoComplete="current-password"
+              value={passwordInput}
+              onChange={(e) => setPasswordInput(e.target.value)}
+              className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+              disabled={loading}
+            />
+          </div>
+          {signInError && (
+            <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+              {signInError}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={loading}
+            className="w-full bg-purple-600 text-white py-3 rounded-lg font-medium hover:bg-purple-700 transition-colors disabled:opacity-50"
+          >
+            {loading ? "Signing in..." : "Sign In"}
+          </button>
+        </form>
       </div>
     );
   }
@@ -422,7 +556,7 @@ export default function TeacherDashboard() {
                   {selectedQuestion.id}
                 </span>
                 <span className="text-sm text-gray-500">
-                  {responses.length} response{responses.length !== 1 ? 's' : ''}
+                  {loadingResponses || responsesError ? "" : `${responses.length} response${responses.length !== 1 ? "s" : ""}`}
                 </span>
               </div>
               <p className="text-lg text-gray-800">{selectedQuestion.question}</p>
@@ -434,6 +568,10 @@ export default function TeacherDashboard() {
               <div className="text-center py-12">
                 <Loader size={48} className="animate-spin text-purple-600 mx-auto" />
                 <p className="text-gray-600 mt-4">Loading responses...</p>
+              </div>
+            ) : responsesError ? (
+              <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+                {responsesError}
               </div>
             ) : responses.length === 0 ? (
               <div className="text-center py-12 text-gray-500">
@@ -512,15 +650,32 @@ export default function TeacherDashboard() {
                 </select>
               </div>
               <button
-                onClick={() => setShowForm(!showForm)}
+                onClick={() => {
+                  setError("");
+                  setShowForm(!showForm);
+                }}
                 disabled={loading}
                 className="bg-purple-600 text-white px-4 py-2 rounded-lg font-medium hover:bg-purple-700 transition-colors flex items-center gap-2 disabled:opacity-50"
               >
                 <Plus size={20} />
                 New Question
               </button>
+              <button
+                onClick={() => signOut()}
+                disabled={loading}
+                className="text-gray-600 hover:text-gray-800 disabled:opacity-50"
+                title="Sign out"
+              >
+                <LogOut size={20} />
+              </button>
             </div>
           </div>
+
+          {error && !showForm && (
+            <div className="mb-6 bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg">
+              {error}
+            </div>
+          )}
 
           {showForm && (
             <div className="mb-8 p-6 bg-purple-50 rounded-lg border-2 border-purple-200">
@@ -562,6 +717,7 @@ export default function TeacherDashboard() {
                     value={newQuestion}
                     onChange={(e) => setNewQuestion(e.target.value)}
                     placeholder="Enter your question here..."
+                    maxLength={5000}
                     rows={4}
                     className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent resize-none"
                     disabled={loading}
@@ -653,7 +809,7 @@ export default function TeacherDashboard() {
                         </div>
                         <p className="text-gray-800 text-lg mb-3">{q.question}</p>
                         <p className="text-xs text-gray-400 mb-3">
-                          Created {new Date(q.createdAt).toLocaleString()}
+                          Created {new Date(q.createdAt).toLocaleString()} · {q.responseCount} response{q.responseCount !== 1 ? "s" : ""}
                         </p>
                         <div className="flex gap-2 items-center mb-3">
                           <Clock size={16} className="text-gray-500" />
@@ -661,8 +817,10 @@ export default function TeacherDashboard() {
                             type="number"
                             min="1"
                             max="60"
-                            value={timerMinutes}
-                            onChange={(e) => setTimerMinutes(Math.max(1, Math.min(60, parseInt(e.target.value) || 5)))}
+                            value={customMinutes[q.id] ?? timerMinutes}
+                            onChange={(e) => setQuestionMinutes(q.id, e.target.value)}
+                            onBlur={() => handleMinutesBlur(q.id)}
+                            aria-label={`Timer minutes for ${q.id}`}
                             className="w-16 px-2 py-1 border border-gray-300 rounded text-sm"
                           />
                           <span className="text-sm text-gray-600">minutes</span>
