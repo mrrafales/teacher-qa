@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Plus, Trash2, Copy, CheckCircle, Loader, RefreshCw, Monitor, X, Play, Pause, RotateCcw, Clock, PlusCircle, LogOut } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
 
 // ============================================
 // IMPORTANT: ADD YOUR GOOGLE APPS SCRIPT URL HERE
@@ -9,10 +10,18 @@ const API_URL = "https://script.google.com/macros/s/AKfycbwAp5u6FZJYjblk9qso0l7I
 // Example: "https://script.google.com/macros/s/AKfycby.../exec"
 
 // ============================================
-// STUDENT APP URL
-// If you change this, also replace public/qr-code.png
+// STUDENT APP URL (used for the QR codes)
 // ============================================
 const STUDENT_APP_URL = "https://student.mrrafales.com/";
+
+// Opens the student app with the question already loaded
+const getStudentLink = (code) => {
+  const url = new URL(STUDENT_APP_URL);
+  url.searchParams.set('code', code);
+  return url.toString();
+};
+
+const WORKSHOPS = ['A', 'B'];
 
 // The password is kept only until this browser tab is closed.
 const PASSWORD_KEY = 'teacherPassword';
@@ -42,6 +51,7 @@ export default function TeacherDashboard() {
   const [selectedQuestion, setSelectedQuestion] = useState(null);
   const [responses, setResponses] = useState([]);
   const [responsesError, setResponsesError] = useState('');
+  const [workshopFilter, setWorkshopFilter] = useState('All');
   const [loading, setLoading] = useState(false);
   const [loadingResponses, setLoadingResponses] = useState(false);
   const [displayMode, setDisplayMode] = useState(null); // For board display
@@ -263,6 +273,7 @@ export default function TeacherDashboard() {
 
   const handleViewResponses = (question) => {
     setSelectedQuestion(question);
+    setWorkshopFilter('All');
     setResponses([]);
     loadResponses(question.id);
   };
@@ -408,11 +419,12 @@ export default function TeacherDashboard() {
                 <div className="mb-4">
                   <div className="text-gray-500 text-lg mb-2 uppercase tracking-wider text-center">Scan to Access</div>
                   <div className="bg-white p-4 rounded-xl shadow-lg border-4 border-indigo-500">
-                    <img 
-                      src="/qr-code.png" 
-                      alt="QR Code to Student App"
-                      className="w-64 h-64"
-                      style={{ imageRendering: 'pixelated' }}
+                    <QRCodeSVG
+                      value={getStudentLink(displayMode.id)}
+                      size={256}
+                      includeMargin
+                      role="img"
+                      aria-label="QR code that opens this question"
                     />
                   </div>
                 </div>
@@ -443,7 +455,7 @@ export default function TeacherDashboard() {
             
             <div className="mt-8 pt-8 border-t-2 border-gray-200 text-center">
               <div className="text-gray-500 text-lg">
-                <span className="font-bold text-indigo-600">Instructions:</span> Scan the QR code or go to the app and enter code <span className="font-mono font-bold text-2xl text-indigo-600">{displayMode.id}</span>
+                <span className="font-bold text-indigo-600">Instructions:</span> Scan the QR code to open this question, or go to the app and enter code <span className="font-mono font-bold text-2xl text-indigo-600">{displayMode.id}</span>
               </div>
             </div>
           </div>
@@ -528,6 +540,10 @@ export default function TeacherDashboard() {
 
   // Response Viewer
   if (selectedQuestion) {
+    const shownResponses = workshopFilter === 'All'
+      ? responses
+      : responses.filter(r => r.workshop === workshopFilter);
+
     return (
       <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4">
         <div className="max-w-4xl mx-auto pt-8">
@@ -564,6 +580,21 @@ export default function TeacherDashboard() {
 
             <h2 className="text-xl font-bold text-gray-800 mb-4">Student Responses</h2>
 
+            {!loadingResponses && !responsesError && responses.length > 0 && (
+              <div className="flex gap-2 mb-4" role="group" aria-label="Filter by workshop">
+                {['All', ...WORKSHOPS].map((w) => (
+                  <button
+                    key={w}
+                    onClick={() => setWorkshopFilter(w)}
+                    aria-pressed={workshopFilter === w}
+                    className={`px-4 py-2 rounded-lg text-sm font-medium transition-colors ${workshopFilter === w ? 'bg-purple-600 text-white' : 'bg-gray-100 text-gray-700 hover:bg-gray-200'}`}
+                  >
+                    {w === 'All' ? 'All' : `Workshop ${w}`} ({w === 'All' ? responses.length : responses.filter(r => r.workshop === w).length})
+                  </button>
+                ))}
+              </div>
+            )}
+
             {loadingResponses ? (
               <div className="text-center py-12">
                 <Loader size={48} className="animate-spin text-purple-600 mx-auto" />
@@ -577,9 +608,13 @@ export default function TeacherDashboard() {
               <div className="text-center py-12 text-gray-500">
                 <p>No responses yet. Share code <span className="font-mono font-bold">{selectedQuestion.id}</span> with your students.</p>
               </div>
+            ) : shownResponses.length === 0 ? (
+              <div className="text-center py-12 text-gray-500">
+                <p>No responses from Workshop {workshopFilter} yet.</p>
+              </div>
             ) : (
               <div className="space-y-4">
-                {responses.map((response, index) => (
+                {shownResponses.map((response, index) => (
                   <div
                     key={index}
                     className="border border-gray-200 rounded-lg p-5 hover:shadow-md transition-shadow"
@@ -594,7 +629,7 @@ export default function TeacherDashboard() {
                         </p>
                       </div>
                       <span className="bg-green-100 text-green-700 px-3 py-1 rounded-md text-xs font-medium">
-                        Submitted
+                        {response.workshop ? `Workshop ${response.workshop}` : 'No workshop'}
                       </span>
                     </div>
                     <div className="bg-gray-50 rounded-lg p-4">
