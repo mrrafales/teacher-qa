@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Plus, Trash2, Copy, CheckCircle, Loader, RefreshCw, Monitor, X, Play, Pause, RotateCcw, Clock, PlusCircle, LogOut } from 'lucide-react';
+import { Plus, Trash2, Copy, CheckCircle, Loader, RefreshCw, Monitor, X, Play, Pause, RotateCcw, Clock, PlusCircle, LogOut, Lock, Unlock, Users } from 'lucide-react';
 import { QRCodeSVG } from 'qrcode.react';
 
 // ============================================
@@ -22,6 +22,21 @@ const getStudentLink = (code) => {
 };
 
 const WORKSHOPS = ['A', 'B'];
+
+const COUNT_REFRESH_MS = 10000; // How often the board checks for new answers
+
+// Puts each student's latest answer first, followed by their earlier ones.
+// Same name (ignoring capitals and extra spaces) + same workshop = same student.
+const groupByStudent = (responses) => {
+  const groups = new Map();
+  responses.forEach(r => {
+    const name = r.studentName.trim().toLowerCase().replace(/\s+/g, ' ');
+    const key = `${r.workshop || ''}|${name}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).unshift(r); // The sheet is in the order answers arrived
+  });
+  return [...groups.values()];
+};
 
 // The password is kept only until this browser tab is closed.
 const PASSWORD_KEY = 'teacherPassword';
@@ -56,6 +71,7 @@ export default function TeacherDashboard() {
   const [loadingResponses, setLoadingResponses] = useState(false);
   const [displayMode, setDisplayMode] = useState(null); // For board display
   const latestResponsesRequest = useRef(0);
+  const [boardCount, setBoardCount] = useState(null); // Live count on the board
 
   // Timer state
   const [timerMinutes, setTimerMinutes] = useState(2); // Default for every question
@@ -87,6 +103,38 @@ export default function TeacherDashboard() {
     }
   }, [timerRunning, timeRemaining]);
 
+  // Keep the answer count current while a question is on the board
+  useEffect(() => {
+    setBoardCount(null);
+    if (!displayMode) return;
+
+    let stopped = false;
+    let timeout;
+    const refresh = async () => {
+      if (!document.hidden) {
+        try {
+          const data = await callApi('getResponseCount', password, { code: displayMode.id });
+          if (stopped) return;
+          if (data.success) {
+            setBoardCount(data);
+          } else if (handleRejectedPassword(data)) {
+            return;
+          }
+        } catch (err) {
+          // Keep showing the last count and try again shortly
+          console.error('Error loading response count:', err);
+        }
+      }
+      if (!stopped) timeout = setTimeout(refresh, COUNT_REFRESH_MS);
+    };
+    refresh();
+
+    return () => {
+      stopped = true;
+      clearTimeout(timeout);
+    };
+  }, [displayMode?.id]);
+
   const signOut = (message = '') => {
     sessionStorage.removeItem(PASSWORD_KEY);
     latestResponsesRequest.current += 1; // Ignore any reply still on its way
@@ -97,6 +145,8 @@ export default function TeacherDashboard() {
     setResponses([]);
     setSelectedQuestion(null);
     setShowForm(false);
+    setDisplayMode(null);
+    setTimerRunning(false);
     setError('');
   };
 
@@ -260,6 +310,25 @@ export default function TeacherDashboard() {
     }
   };
 
+  const handleSetOpen = async (code, isOpen) => {
+    setLoading(true);
+    setError('');
+    try {
+      const data = await callApi('setQuestionOpen', password, { code, isOpen });
+
+      if (data.success) {
+        setQuestions(prev => prev.map(q => q.id === code ? { ...q, isOpen: data.isOpen } : q));
+      } else if (!handleRejectedPassword(data)) {
+        setError(data.error || 'Failed to update question');
+      }
+    } catch (err) {
+      console.error('Error updating question:', err);
+      setError(CONNECTION_ERROR);
+    } finally {
+      setLoading(false);
+    }
+  };
+
   const handleCopyCode = async (code) => {
     try {
       await navigator.clipboard.writeText(code);
@@ -315,6 +384,7 @@ export default function TeacherDashboard() {
   };
 
   const handleDisplayOnBoard = (question) => {
+    setError('');
     setDisplayMode(question);
     setTimeRemaining(getMinutes(question.id) * 60); // Convert minutes to seconds
     setTimerRunning(false); // Don't start automatically
@@ -355,6 +425,7 @@ export default function TeacherDashboard() {
   if (displayMode) {
     const isTimerLow = timeRemaining <= 60; // Last minute warning
     const isTimerVeryLow = timeRemaining <= 10; // Final countdown
+    const isOpen = questions.find(q => q.id === displayMode.id)?.isOpen !== false;
     
     return (
       <div className="min-h-screen bg-gradient-to-br from-indigo-600 to-purple-700 p-8 flex flex-col">
@@ -367,6 +438,29 @@ export default function TeacherDashboard() {
             <X size={20} />
             Exit Display
           </button>
+
+          {/* Live answer count and open/close */}
+          <div className="bg-white rounded-lg shadow-lg p-4 flex items-center gap-4">
+            <Users size={24} className="text-indigo-600" />
+            <div aria-label="Students answered">
+              <div className="text-2xl font-bold text-gray-800">
+                {boardCount ? boardCount.total : '–'} answered
+              </div>
+              {boardCount && (
+                <div className="text-sm text-gray-500">
+                  {WORKSHOPS.map(w => `Workshop ${w}: ${boardCount.byWorkshop[w]}`).join(' · ')}
+                </div>
+              )}
+            </div>
+            <button
+              onClick={() => handleSetOpen(displayMode.id, !isOpen)}
+              disabled={loading}
+              className={`px-4 py-2 rounded-lg font-medium text-white transition-colors flex items-center gap-2 disabled:opacity-50 ${isOpen ? 'bg-red-500 hover:bg-red-600' : 'bg-green-600 hover:bg-green-700'}`}
+            >
+              {isOpen ? <Lock size={18} /> : <Unlock size={18} />}
+              {isOpen ? 'Close Question' : 'Reopen Question'}
+            </button>
+          </div>
           
           {/* Timer Controls */}
           <div className="bg-white rounded-lg shadow-lg p-4 flex items-center gap-3">
@@ -410,6 +504,17 @@ export default function TeacherDashboard() {
           </div>
         </div>
         
+        {error && (
+          <div className="bg-red-50 border border-red-200 text-red-700 px-4 py-3 rounded-lg text-center">
+            {error}
+          </div>
+        )}
+        {!isOpen && (
+          <div className="bg-yellow-100 text-yellow-900 px-4 py-3 rounded-lg text-center text-xl font-bold">
+            This question is closed
+          </div>
+        )}
+
         {/* Main Content */}
         <div className="flex-1 flex items-center justify-center">
           <div className="max-w-6xl w-full bg-white rounded-2xl shadow-2xl p-12">
@@ -468,8 +573,17 @@ export default function TeacherDashboard() {
           </div>
         )}
         {timeRemaining === 0 && (
-          <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 bg-red-600 text-white px-8 py-4 rounded-lg shadow-2xl text-2xl font-bold">
+          <div className="fixed bottom-8 left-1/2 transform -translate-x-1/2 bg-red-600 text-white px-8 py-4 rounded-lg shadow-2xl text-2xl font-bold flex items-center gap-6">
             ⏰ Time's Up!
+            {isOpen && (
+              <button
+                onClick={() => handleSetOpen(displayMode.id, false)}
+                disabled={loading}
+                className="bg-white text-red-600 px-4 py-2 rounded-lg text-lg hover:bg-red-50 transition-colors disabled:opacity-50"
+              >
+                Stop Accepting Answers
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -543,6 +657,7 @@ export default function TeacherDashboard() {
     const shownResponses = workshopFilter === 'All'
       ? responses
       : responses.filter(r => r.workshop === workshopFilter);
+    const studentCount = groupByStudent(responses).length;
 
     return (
       <div className="min-h-screen bg-gradient-to-br from-purple-50 to-pink-100 p-4">
@@ -572,7 +687,7 @@ export default function TeacherDashboard() {
                   {selectedQuestion.id}
                 </span>
                 <span className="text-sm text-gray-500">
-                  {loadingResponses || responsesError ? "" : `${responses.length} response${responses.length !== 1 ? "s" : ""}`}
+                  {loadingResponses || responsesError ? "" : `${responses.length} response${responses.length !== 1 ? "s" : ""}${studentCount < responses.length ? ` from ${studentCount} student${studentCount !== 1 ? "s" : ""}` : ""}`}
                 </span>
               </div>
               <p className="text-lg text-gray-800">{selectedQuestion.question}</p>
@@ -614,10 +729,10 @@ export default function TeacherDashboard() {
               </div>
             ) : (
               <div className="space-y-4">
-                {shownResponses.map((response, index) => (
+                {groupByStudent(shownResponses).flatMap((answers, group) => answers.map((response, index) => (
                   <div
-                    key={index}
-                    className="border border-gray-200 rounded-lg p-5 hover:shadow-md transition-shadow"
+                    key={`${group}-${index}`}
+                    className={`border border-gray-200 rounded-lg p-5 hover:shadow-md transition-shadow ${index > 0 ? 'ml-8 opacity-70' : ''}`}
                   >
                     <div className="flex items-start justify-between mb-3">
                       <div>
@@ -628,15 +743,22 @@ export default function TeacherDashboard() {
                           {new Date(response.timestamp).toLocaleString()}
                         </p>
                       </div>
-                      <span className="bg-green-100 text-green-700 px-3 py-1 rounded-md text-xs font-medium">
+                      <div className="flex gap-2">
+                        {answers.length > 1 && (
+                          <span className={`px-3 py-1 rounded-md text-xs font-medium ${index === 0 ? 'bg-amber-100 text-amber-800' : 'bg-gray-100 text-gray-600'}`}>
+                            {index === 0 ? `Latest of ${answers.length}` : 'Earlier answer'}
+                          </span>
+                        )}
+                        <span className="bg-green-100 text-green-700 px-3 py-1 rounded-md text-xs font-medium">
                         {response.workshop ? `Workshop ${response.workshop}` : 'No workshop'}
                       </span>
+                      </div>
                     </div>
                     <div className="bg-gray-50 rounded-lg p-4">
                       <p className="text-gray-700 whitespace-pre-wrap">{response.answer}</p>
                     </div>
                   </div>
-                ))}
+                )))}
               </div>
             )}
           </div>
@@ -830,6 +952,11 @@ export default function TeacherDashboard() {
                           <span className="bg-purple-100 text-purple-700 px-3 py-1 rounded-md font-mono font-bold text-sm">
                             {q.id}
                           </span>
+                          {q.isOpen === false && (
+                            <span className="bg-yellow-100 text-yellow-900 px-3 py-1 rounded-md text-xs font-medium">
+                              Closed
+                            </span>
+                          )}
                           <button
                             onClick={() => handleCopyCode(q.id)}
                             className="text-gray-400 hover:text-purple-600 transition-colors"
@@ -873,6 +1000,14 @@ export default function TeacherDashboard() {
                           >
                             <Monitor size={16} />
                             Display on Board
+                          </button>
+                          <button
+                            onClick={() => handleSetOpen(q.id, q.isOpen === false)}
+                            disabled={loading}
+                            className="bg-gray-100 text-gray-700 px-4 py-2 rounded-lg text-sm font-medium hover:bg-gray-200 transition-colors flex items-center gap-2 disabled:opacity-50"
+                          >
+                            {q.isOpen === false ? <Unlock size={16} /> : <Lock size={16} />}
+                            {q.isOpen === false ? 'Reopen' : 'Close'}
                           </button>
                         </div>
                       </div>
